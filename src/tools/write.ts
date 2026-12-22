@@ -643,20 +643,21 @@ Example: const f = figma.createFrame(); f.layoutMode = "VERTICAL"; f.itemSpacing
     {
       title: "Connect Figma",
       description: `Connects Figma for comments (#plsfix), private files and replies; reading designs from link-shared files works without it. Opens a page on this computer that walks the user through creating a Figma token (link to Figma's settings, which boxes to tick) and takes it there, so it never goes through the chat. Tell the user a page opened in their browser, then wait: this returns when they've finished (up to 10 minutes).
+- account "another": one more Figma account of the user (work, a client), kept next to the ones already connected. Each file is read with the first account that can open it, so nothing has to be switched. Use it when a file is refused although Figma is connected; the user should be logged in to Figma as that account (a private window helps).
 - account "bot": the separate account that replies to #plsfix comments; the user should be logged in to Figma as that account (a private window helps).
 - token: only if the user already pasted a token in the chat.`,
       inputSchema: z.object({
-        account: z.enum(["you", "bot"]).default("you"),
+        account: z.enum(["you", "another", "bot"]).default("you"),
         token: z.string().optional()
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
     },
     async ({ account, token }) => {
-      const who = account === "bot" ? "bot" : "user";
+      const who = account === "you" ? "user" : account;
       let url = "";
       const r = token ? await saveToken(who, token) : await loginInBrowser(who, (u) => (url = u));
       return text(
-        `Connected Figma${r.name !== "?" ? ` as ${r.name}` : ""}${who === "bot" ? " (bot account: replies to #plsfix comments come from it)" : ""}. Comments and private files work now.` +
+        `Connected Figma${r.name !== "?" ? ` as ${r.name}` : ""}${who === "bot" ? " (bot account: replies to #plsfix comments come from it)" : who === "another" ? " next to your other accounts" : ""}. Comments and private files work now.` +
           (r.scopeWarning ? ` ${r.scopeWarning}` : "") +
           (token ? " The token is stored on this computer; the user may want to delete it from this conversation." : url ? "" : "")
       );

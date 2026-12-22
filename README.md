@@ -162,8 +162,13 @@ checked with Figma and stored only on your computer; it never goes through the c
 account that replies to #plsfix comments, say "connect the bot account" while logged in to Figma as
 that account (a private window helps).
 
+**Several Figma accounts** (work, a client's): say "connect another Figma account" while logged in to
+Figma as that account. All of them stay connected, and each file is read with the first account that
+can open it, so there is nothing to switch.
+
 From a terminal: `npx -y figma-mcp-v2 login` opens the same page (`--paste` asks for the token
-instead, `--bot` for the bot account). `status` shows who's connected, `logout [--bot]` removes it.
+instead, `--another` adds an account, `--bot` is for the bot account). `status` shows who's connected,
+`logout [--account <name> | --bot]` removes it.
 
 Credentials are saved to `~/.config/figma-mcp-v2/credentials.json`, readable only by you. The
 environment variables `FIGMA_TOKEN`, `FIGMA_BOT_TOKEN` and `FIGMA_COOKIE` take precedence.

@@ -2,6 +2,7 @@
  * Thin Figma REST API client. Works with a personal access token on any file the token's
  * owner can view; none of these endpoints require a Dev Mode seat.
  */
+import { otherTokens } from "../auth.js";
 
 const API_BASE = process.env.FIGMA_API_BASE ?? "https://api.figma.com";
 const TIMEOUT_MS = Number(process.env.FIGMA_TIMEOUT_MS ?? 60_000);
@@ -20,17 +21,42 @@ export class FigmaApiError extends Error {
  * Figma account that replies to comments under its own name, and falls back to the user's token. */
 export type Identity = "user" | "bot";
 
-function authHeaders(as: Identity = "user"): Record<string, string> {
-  if (as === "bot" && process.env.FIGMA_BOT_TOKEN) return { "X-Figma-Token": process.env.FIGMA_BOT_TOKEN };
+/** What to send, one entry per account of the person, the main one first. The bot is always one account. */
+function identities(as: Identity = "user"): Record<string, string>[] {
+  if (as === "bot" && process.env.FIGMA_BOT_TOKEN) return [{ "X-Figma-Token": process.env.FIGMA_BOT_TOKEN }];
   const pat = process.env.FIGMA_TOKEN || process.env.FIGMA_ACCESS_TOKEN || process.env.FIGMA_API_KEY;
   const oauth = process.env.FIGMA_OAUTH_TOKEN;
-  if (oauth) return { Authorization: `Bearer ${oauth}` };
-  if (pat) return { "X-Figma-Token": pat };
-  return {};
+  const main: Record<string, string>[] = oauth ? [{ Authorization: `Bearer ${oauth}` }] : pat ? [{ "X-Figma-Token": pat }] : [];
+  return [...main, ...otherTokens().filter((t) => oauth || t !== pat).map((t) => ({ "X-Figma-Token": t }))];
+}
+
+/** Which account could open a file, by file key, so the others are not asked again. */
+const opened = new Map<string, string>();
+const fileOf = (path: string) => /^\/v1\/(?:files|images)\/([^/?]+)/.exec(path)?.[1];
+
+/**
+ * Calls Figma as the account that can open the file. Figma answers 403 or 404 for a file an account cannot
+ * see and has then done nothing, so the next account is tried; the first refusal is what gets reported.
+ */
+async function asAnyone(path: string, as: Identity | undefined, send: (auth: Record<string, string>) => Promise<Response>): Promise<Response> {
+  const file = fileOf(path);
+  const all = identities(as);
+  const known = file && as !== "bot" ? opened.get(file) : undefined;
+  if (known) all.sort((a, b) => Number(JSON.stringify(b) === known) - Number(JSON.stringify(a) === known));
+  let refused: Response | undefined;
+  for (const auth of file ? all : all.slice(0, 1)) {
+    const res = await send(auth);
+    if (res.status !== 403 && res.status !== 404) {
+      if (res.ok && file && as !== "bot") opened.set(file, JSON.stringify(auth));
+      return res;
+    }
+    refused ??= res;
+  }
+  return refused!;
 }
 
 export function hasRestAuth(as: Identity = "user"): boolean {
-  return Object.keys(authHeaders(as)).length > 0;
+  return identities(as).length > 0;
 }
 
 function errorMessage(status: number, body: string, path: string): string {
@@ -49,7 +75,7 @@ function errorMessage(status: number, body: string, path: string): string {
       if (path.includes("/variables")) {
         return `Figma refused the variables endpoint (${status}: ${detail}). The REST variables API needs an Enterprise plan; connect the companion plugin and use figma_get_variables, which reads variables through the plugin on any plan.`;
       }
-      return `Figma refused access (${status}: ${detail}). Check FIGMA_TOKEN is a valid personal access token with the file_content:read scope, and that its owner can open this file.`;
+      return `Figma refused access (${status}: ${detail}). Check FIGMA_TOKEN is a valid personal access token with the file_content:read scope, and that its owner can open this file. If another Figma account can, say "connect another Figma account" (figma_login with account "another").`;
     case 404:
       return `Not found (${detail}). Check the file key / node id in the link, and that the token's owner can open the file.`;
     case 429:
@@ -85,7 +111,7 @@ export async function figmaGet<T>(
     if (signal) signals.push(signal);
     let res: Response;
     try {
-      res = await fetch(url, { headers: { ...authHeaders(opts.as), Accept: "application/json" }, signal: AbortSignal.any(signals) });
+      res = await asAnyone(url.pathname, opts.as, (auth) => fetch(url, { headers: { ...auth, Accept: "application/json" }, signal: AbortSignal.any(signals) }));
     } catch (e) {
       if (e instanceof DOMException && e.name === "TimeoutError") {
         throw new Error(`Figma did not respond within ${TIMEOUT_MS / 1000}s. Large files are slow: pass a node link or a smaller depth.`);
@@ -106,12 +132,12 @@ export async function figmaGet<T>(
 
 export async function figmaSend<T>(method: "POST" | "DELETE" | "PUT", path: string, body: unknown, signal?: AbortSignal, as: Identity = "user"): Promise<T> {
   if (!hasRestAuth(as)) throw new FigmaApiError(401, "Not connected to Figma. Call figma_login, which opens a page that walks the user through it.");
-  const res = await fetch(new URL(path, API_BASE), {
+  const res = await asAnyone(path, as, (auth) => fetch(new URL(path, API_BASE), {
     method,
-    headers: { ...authHeaders(as), "Content-Type": "application/json", Accept: "application/json" },
+    headers: { ...auth, "Content-Type": "application/json", Accept: "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS)
-  });
+  }));
   if (!res.ok) throw new FigmaApiError(res.status, errorMessage(res.status, await res.text(), path));
   const text = await res.text();
   return (text ? JSON.parse(text) : {}) as T;

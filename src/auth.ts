@@ -8,6 +8,8 @@
  *
  * Tokens are stored for the person ("user") and optionally for a separate bot account ("bot") that
  * replies to #plsfix comments under its own name, in ~/.config/figma-mcp-v2/credentials.json (0600).
+ * A person with several Figma accounts (work, a client's) adds the others with "another"; each file is
+ * then read with the first account that can open it.
  * Environment variables (FIGMA_TOKEN, FIGMA_OAUTH_TOKEN, FIGMA_BOT_TOKEN, FIGMA_COOKIE) take
  * precedence over stored values.
  */
@@ -20,12 +22,19 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 
-export type Who = "user" | "bot";
+export type Who = "user" | "another" | "bot";
+
+export interface Account {
+  token: string;
+  user?: string;
+}
 
 export interface Credentials {
   token?: string;
   cookie?: string;
   user?: string;
+  /** The person's other Figma accounts. */
+  others?: Account[];
   botToken?: string;
   bot?: string;
   savedAt?: string;
@@ -57,6 +66,11 @@ export function loadStoredCredentials(): Credentials {
   if (c.botToken && !process.env.FIGMA_BOT_TOKEN) process.env.FIGMA_BOT_TOKEN = c.botToken;
   if (c.cookie && !process.env.FIGMA_COOKIE) process.env.FIGMA_COOKIE = c.cookie;
   return c;
+}
+
+/** Tokens of the person's other accounts. Read each time, so a login in another process counts right away. */
+export function otherTokens(): string[] {
+  return (readCreds().others ?? []).map((a) => a.token);
 }
 
 export function openBrowser(url: string): boolean {
@@ -94,8 +108,12 @@ export async function saveToken(who: Who, raw: string): Promise<SavedLogin> {
   if (who === "bot") {
     Object.assign(c, { botToken: token, bot: name });
     process.env.FIGMA_BOT_TOKEN = token;
+  } else if (who === "another" && c.token && c.token !== token && (name === "?" || c.user !== name)) {
+    // The same account again replaces its old token.
+    c.others = [...(c.others ?? []).filter((a) => a.token !== token && (name === "?" || a.user !== name)), { token, user: name }];
   } else {
     Object.assign(c, { token, user: name });
+    c.others = c.others?.filter((a) => a.token !== token && (name === "?" || a.user !== name));
     process.env.FIGMA_TOKEN = token;
   }
   await save(c);
@@ -126,8 +144,8 @@ function loginPage(who: Who, nonce: string, error?: string): string {
   .err { color:var(--err); margin:0 0 12px } small { color:var(--muted) }
 </style>
 <main><div class="card">
-<h1>${bot ? "Connect the bot account" : "Connect Figma"}</h1>
-<p>${bot ? "Do this while logged in to Figma as the account that should reply to #plsfix comments (a private window helps)." : "This lets your AI read and answer comments and open private files. It takes a minute, once."}</p>
+<h1>${bot ? "Connect the bot account" : who === "another" ? "Connect another Figma account" : "Connect Figma"}</h1>
+<p>${bot ? "Do this while logged in to Figma as the account that should reply to #plsfix comments (a private window helps)." : who === "another" ? "Do this while logged in to Figma as that account (a private window helps). The accounts you already connected stay." : "This lets your AI read and answer comments and open private files. It takes a minute, once."}</p>
 <ol>
   <li><a class="btn" href="${SETTINGS_URL}" target="_blank" rel="noopener">Open Figma settings</a></li>
   <li>Go to <b>Security</b> → <b>Personal access tokens</b> → <b>Generate new token</b>. Any name works.</li>
@@ -224,13 +242,22 @@ export async function runAuthCli(cmd: string, args: string[] = []): Promise<numb
 
 async function authCli(cmd: string, args: string[], log: (s: string) => void): Promise<number> {
   const c = readCreds();
-  const who: Who = args.includes("--bot") ? "bot" : "user";
+  const who: Who = args.includes("--bot") ? "bot" : args.includes("--another") ? "another" : "user";
   if (cmd === "logout") {
     if (who === "bot") {
       delete c.botToken;
       delete c.bot;
       await save(c);
       log("Removed the bot account.");
+    } else if (args.includes("--account")) {
+      const name = args[args.indexOf("--account") + 1] ?? "";
+      const others = c.others ?? [];
+      const [next, ...rest] = others;
+      if (others.some((a) => a.user === name)) c.others = others.filter((a) => a.user !== name);
+      else if (c.token && c.user === name) Object.assign(c, { token: next?.token, user: next?.user, others: rest });
+      else throw new Error(`No connected account is called "${name}". Connected: ${[c.user, ...others.map((a) => a.user)].filter(Boolean).join(", ") || "none"}.`);
+      await save(c);
+      log(`Removed ${name}.`);
     } else {
       await rm(CREDENTIALS_PATH, { force: true });
       log(`Removed ${CREDENTIALS_PATH}.`);
@@ -238,7 +265,7 @@ async function authCli(cmd: string, args: string[], log: (s: string) => void): P
     return 0;
   }
   if (cmd === "status") {
-    log(`You: ${c.token ? `connected as ${c.user ?? "?"}` : "not connected"}\nBot account: ${c.botToken ? c.bot ?? "?" : "none (replies come from you)"}`);
+    log(`You: ${c.token ? `connected as ${c.user ?? "?"}` : "not connected"}${(c.others ?? []).map((a) => `\nAlso you: ${a.user ?? "?"}`).join("")}\nBot account: ${c.botToken ? c.bot ?? "?" : "none (replies come from you)"}`);
     log("Reading designs from files shared by link works without connecting.");
     return 0;
   }
